@@ -1,0 +1,147 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-slate-50: #f5f4ef;
+  --color-slate-100: #ebe9e1;
+  --color-slate-200: #dcd9cf;
+  --color-slate-300: #c7c4b8;
+  --color-slate-400: #96958a;
+  --color-slate-500: #707168;
+  --color-slate-600: #565950;
+  --color-slate-700: #41463f;
+  --color-slate-800: #30362f;
+  --color-slate-900: #242a25;
+  --color-slate-950: #191e1a;
+  --color-blue-50: #edf2eb;
+  --color-blue-100: #dfe9dc;
+  --color-blue-400: #819b82;
+  --color-blue-600: #4f6e52;
+  --color-blue-700: #3e5a42;
+  --color-blue-800: #304733;
+  --color-indigo-50: #edf1eb;
+  --color-indigo-200: #d5dfd1;
+  --color-indigo-400: #8ca08a;
+  --color-indigo-600: #526e53;
+  --color-indigo-700: #405941;
+  --font-sans: "Segoe UI", "Aptos", system-ui, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  background: #f5f4ef;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  background: #f5f4ef;
+  color: #242a25;
+  font-family: "Segoe UI", "Aptos", system-ui, sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.dark,
+.dark body {
+  background: #191e1a;
+  color: #e8e9e3;
+}
+
+::selection {
+  background: #dfe9dc;
+  color: #242a25;
+}
+
+button:not(:disabled),
+a {
+  cursor: pointer;
+}
+
+.help-page {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 2rem 1.25rem 3rem;
+}
+
+.help-intro {
+  padding-bottom: 1.5rem;
+  border-bottom: 1px solid #dcd9cf;
+}
+
+.dark .help-intro {
+  border-color: #41463f;
+}
+
+.help-kicker {
+  color: #4f6e52;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.dark .help-kicker {
+  color: #a9c0a3;
+}
+
+.help-steps {
+  margin-top: 0.5rem;
+}
+
+.help-step {
+  display: grid;
+  grid-template-columns: 2.25rem minmax(0, 1fr);
+  gap: 1rem;
+  padding: 1.35rem 0;
+  border-bottom: 1px solid #e3e1d9;
+}
+
+.dark .help-step {
+  border-color: #30362f;
+}
+
+.help-step-number {
+  display: flex;
+  width: 2rem;
+  height: 2rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.45rem;
+  background: #e8ede5;
+  color: #405941;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.dark .help-step-number {
+  background: #303b31;
+  color: #c2d1bd;
+}
+
+.help-note {
+  margin-top: 1.5rem;
+  padding: 1rem 1.1rem;
+  border-left: 3px solid #9a7a4f;
+  background: #f0eee7;
+}
+
+.dark .help-note {
+  border-color: #b79b70;
+  background: #292b25;
+}
+
+@media (max-width: 640px) {
+  .help-page {
+    padding: 1.5rem 1rem 2rem;
+  }
+
+  .help-step {
+    gap: 0.75rem;
+  }
+}
