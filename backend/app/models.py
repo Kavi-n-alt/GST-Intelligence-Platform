@@ -346,6 +346,39 @@ class AuditEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class AgentRun(Base):
+    __tablename__ = "agent_runs"
+    __table_args__ = (
+        Index("ix_agent_runs_owner_created", "owner_user_id", "created_at"),
+        Index("ix_agent_runs_invoice_created", "invoice_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    invoice_id: Mapped[str] = mapped_column(
+        ForeignKey("invoices.id", ondelete="CASCADE"), nullable=False
+    )
+    owner_user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="queued")
+    execution_mode: Mapped[str] = mapped_column(String(30), nullable=False)
+    step_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    state: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False, default=dict)
+    steps: Mapped[list[dict[str, object]]] = mapped_column(JSON, nullable=False, default=list)
+    evidence_references: Mapped[list[dict[str, object]]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    stop_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    final_report: Mapped[dict[str, object] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class InvoiceItem(Base):
     __tablename__ = "invoice_items"
 

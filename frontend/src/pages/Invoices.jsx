@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Copy, Download, Eye, Pencil, RefreshCw, Save, Share2, ShieldCheck, X } from "lucide-react";
+import { Bot, Copy, Download, Eye, Pencil, RefreshCw, Save, Share2, ShieldCheck, X } from "lucide-react";
 import {
   downloadAdjustmentNotePdf,
   downloadInvoiceDocument,
@@ -7,6 +7,7 @@ import {
   extractInvoiceDocument,
   getInvoiceById,
   getInvoiceRevisions,
+  getAgentRun,
   issueAdjustmentNote,
   listDocumentExtractions,
   listInvoiceDocuments,
@@ -17,6 +18,7 @@ import {
   recordInvoicePayment,
   reviseInvoice,
   shareInvoice,
+  startAgentRun,
   uploadInvoiceDocument,
   verifyInvoice,
 } from "../services/api";
@@ -85,6 +87,12 @@ function Invoices() {
   const [noteDraft, setNoteDraft] = useState(null);
   const [noteInvoiceChoice, setNoteInvoiceChoice] = useState("");
   const [issuingNote, setIssuingNote] = useState(false);
+  const [agentRun, setAgentRun] = useState(null);
+  const [agentDocumentIds, setAgentDocumentIds] = useState([]);
+  const [agentUseReference, setAgentUseReference] = useState(false);
+  const [agentApproveReference, setAgentApproveReference] = useState(false);
+  const [runningAgentReview, setRunningAgentReview] = useState(false);
+  const [loadingAgentRun, setLoadingAgentRun] = useState(false);
 
   const refresh = async () => {
     setLoading(true);
@@ -129,6 +137,10 @@ function Invoices() {
       setRevisionDraft(null);
       setRevisionReason("");
       setDocuments(savedDocuments);
+      setAgentDocumentIds([]);
+      setAgentRun(null);
+      setAgentUseReference(false);
+      setAgentApproveReference(false);
       setDocumentExtractions(savedExtractions);
       setReferenceRuns(savedRuns);
       setReferenceDocumentId("");
@@ -521,6 +533,69 @@ function Invoices() {
       await openInvoice(selected.id);
     } catch (requestError) {
       setError(requestError.message);
+    }
+  };
+  const runAgentReview = async () => {
+    if (!selected || runningAgentReview) return;
+    setError("");
+    setNotice("");
+    const enteredReferenceValues = Object.values(referenceValues).some((value) => value.trim());
+    const enteredReferenceItems = referenceItems.some((item) => item.description.trim());
+    if (agentUseReference && !enteredReferenceValues && !enteredReferenceItems) {
+      setError("Enter reference header values or at least one reference line item before including reconciliation.");
+      return;
+    }
+    setRunningAgentReview(true);
+    setAgentRun(null);
+    try {
+      const payload = {
+        document_ids: agentDocumentIds,
+        max_steps: 6,
+        ...(agentUseReference ? {
+          reference_values: {
+            ...Object.fromEntries(
+              Object.entries(referenceValues).filter(([, value]) => value.trim()),
+            ),
+            ...(referenceItems.some((item) => item.description.trim())
+              ? {
+                  items: referenceItems
+                    .filter((item) => item.description.trim())
+                    .map(({ description, hsn_sac, quantity, unit_price, discount_amount, gst_rate }) => ({
+                      description: description.trim(),
+                      hsn_sac: hsn_sac.trim() || null,
+                      quantity,
+                      unit_price,
+                      discount_amount,
+                      gst_rate,
+                    })),
+                }
+              : {}),
+            amount_tolerance: amountTolerance,
+            quantity_tolerance: quantityTolerance,
+            ...(referenceDocumentId ? { document_id: referenceDocumentId } : {}),
+          },
+          reconciliation_approved: agentApproveReference,
+        } : {}),
+      };
+      const started = await startAgentRun(selected.id, payload);
+      setAgentRun(started);
+      setNotice("Agent review finished. Review each step, evidence, and recommendation below.");
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setRunningAgentReview(false);
+    }
+  };
+  const reloadAgentRun = async () => {
+    if (!agentRun?.id) return;
+    setLoadingAgentRun(true);
+    setError("");
+    try {
+      setAgentRun(await getAgentRun(agentRun.id));
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setLoadingAgentRun(false);
     }
   };
 
@@ -1035,6 +1110,141 @@ function Invoices() {
                     ))}
                   </article>
                 ))}
+              </div>
+            )}
+          </section>
+          <section className="mt-6 border-t pt-4 dark:border-slate-800">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="flex items-center gap-2 font-semibold"><Bot size={18} /> Agent Review</h3>
+                <p className="mt-1 max-w-2xl text-xs text-slate-500">
+                  The supervisor chooses registered specialists based on the current invoice and prior results. Financial values are never changed by agents.
+                </p>
+              </div>
+              {agentRun && (
+                <button type="button" onClick={reloadAgentRun} disabled={loadingAgentRun} className="rounded-lg border px-3 py-2 text-xs disabled:opacity-50 dark:border-slate-700">
+                  {loadingAgentRun ? "Loading…" : "Reload saved run"}
+                </button>
+              )}
+            </div>
+            {documents.length > 0 && (
+              <fieldset className="mt-4">
+                <legend className="text-xs font-medium text-slate-600 dark:text-slate-300">Documents to extract (leave all unchecked to use all attached documents)</legend>
+                <div className="mt-2 flex flex-wrap gap-3">
+                  {documents.map((document) => (
+                    <label key={document.id} className="inline-flex items-center gap-2 text-xs">
+                      <input
+                        type="checkbox"
+                        checked={agentDocumentIds.includes(document.id)}
+                        onChange={(event) => setAgentDocumentIds((current) => (
+                          event.target.checked
+                            ? [...current, document.id]
+                            : current.filter((id) => id !== document.id)
+                        ))}
+                      />
+                      {document.filename}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            )}
+            <label className="mt-4 flex items-start gap-2 text-xs">
+              <input
+                type="checkbox"
+                checked={agentUseReference}
+                onChange={(event) => {
+                  setAgentUseReference(event.target.checked);
+                  if (!event.target.checked) setAgentApproveReference(false);
+                }}
+              />
+              <span>Include the reference values currently entered above in this agent review.</span>
+            </label>
+            {agentUseReference && (
+              <label className="mt-2 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-200">
+                <input
+                  type="checkbox"
+                  checked={agentApproveReference}
+                  onChange={(event) => setAgentApproveReference(event.target.checked)}
+                />
+                <span>
+                  <strong>Explicitly approve reconciliation writes.</strong> The existing comparison can save reconciliation/findings, create discrepancies, and update invoice workflow status. It will not change invoice financial values.
+                </span>
+              </label>
+            )}
+            <button
+              type="button"
+              onClick={runAgentReview}
+              disabled={runningAgentReview}
+              className="mt-4 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-60"
+            >
+              <Bot size={16} className={runningAgentReview ? "animate-pulse" : ""} />
+              {runningAgentReview ? "Review running…" : "Run Agent Review"}
+            </button>
+            {agentRun && (
+              <div className="mt-4 space-y-3 rounded-xl bg-slate-50 p-4 dark:bg-slate-800/60">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-semibold">Run {agentRun.id}</p>
+                    <p className="text-xs text-slate-500">
+                      {agentRun.execution_mode.replaceAll("_", " ")} · {agentRun.step_count} step(s) · stop: {agentRun.stop_reason?.replaceAll("_", " ") || "in progress"}
+                    </p>
+                  </div>
+                  <span className={`rounded-full px-2.5 py-1 text-xs font-semibold capitalize ${agentRun.status === "completed" ? "bg-green-100 text-green-800" : agentRun.status === "failed" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800"}`}>
+                    {agentRun.status.replaceAll("_", " ")}
+                  </span>
+                </div>
+                {agentRun.final_report && (
+                  <div className="rounded-lg border bg-white p-3 text-sm dark:border-slate-700 dark:bg-slate-900">
+                    <p>{agentRun.final_report.summary}</p>
+                    <p className="mt-2 text-xs text-slate-500">Human review required · Financial invoice data changed: no</p>
+                    {agentRun.final_report.recommendations?.length > 0 && (
+                      <ul className="mt-3 space-y-2">
+                        {agentRun.final_report.recommendations.map((recommendation, index) => (
+                          <li key={`${recommendation.code}-${index}`} className="rounded bg-indigo-50 p-2 text-xs dark:bg-indigo-500/10">
+                            <strong>{recommendation.code.replaceAll("_", " ")}:</strong> {recommendation.summary}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+                <ol className="space-y-2">
+                  {agentRun.steps.map((step) => (
+                    <li key={`${step.index}-${step.specialist}`} className="rounded-lg border bg-white p-3 text-xs dark:border-slate-700 dark:bg-slate-900">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <strong>{step.index}. {step.specialist.replaceAll("_", " ")}</strong>
+                        <span className="capitalize text-slate-500">{step.status.replaceAll("_", " ")} · {step.planning_mode.replaceAll("_", " ")}</span>
+                      </div>
+                      <p className="mt-1">{step.result.summary}</p>
+                      {step.result.findings?.length > 0 && (
+                        <ul className="mt-2 space-y-2">
+                          {step.result.findings.map((finding, findingIndex) => (
+                            <li key={`${finding.finding_type}-${findingIndex}`} className="border-l-2 border-amber-400 pl-2">
+                              <strong>{finding.severity} · {finding.finding_type.replaceAll("_", " ")}</strong>
+                              <p>{finding.summary}</p>
+                              {finding.facts?.map((fact, factIndex) => <p key={factIndex} className="mt-1 text-slate-500">{fact}</p>)}
+                              <p className="mt-1 text-slate-400">
+                                Evidence: {finding.evidence?.map((reference) => `${reference.kind} ${reference.reference_id}${reference.field_name ? ` (${reference.field_name})` : ""}`).join(", ") || "none"}
+                              </p>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+                {agentRun.evidence_references?.length > 0 && (
+                  <details className="text-xs">
+                    <summary className="cursor-pointer font-medium">Evidence references ({agentRun.evidence_references.length})</summary>
+                    <ul className="mt-2 max-h-40 space-y-1 overflow-auto text-slate-500">
+                      {agentRun.evidence_references.map((reference, index) => (
+                        <li key={`${reference.kind}-${reference.reference_id}-${index}`}>
+                          {reference.kind} · {reference.reference_id}{reference.field_name ? ` · ${reference.field_name}` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
               </div>
             )}
           </section>

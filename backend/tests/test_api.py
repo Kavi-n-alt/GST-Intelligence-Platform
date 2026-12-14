@@ -1630,3 +1630,270 @@ def test_invoice_template_crud_validation_and_owner_scope(api):
         for event in client.get("/api/v1/audit-events", headers=headers).json()
     }
     assert {"template.created", "template.updated", "template.deleted"}.issubset(template_actions)
+
+
+def test_agent_schemas_reject_unknown_tools_invalid_arguments_and_unbounded_values():
+    from pydantic import ValidationError
+
+    from app.agent_schemas import (
+        AgentAction,
+        AgentFinding,
+        AgentRunRequest,
+        AgentToolResult,
+    )
+
+    valid = AgentAction.model_validate({
+        "tool": "validate_invoice_gst",
+        "arguments": {},
+    })
+    assert valid.tool == "validate_invoice_gst"
+
+    with pytest.raises(ValidationError):
+        AgentAction.model_validate({
+            "tool": "https://example.com/run",
+            "arguments": {},
+        })
+    with pytest.raises(ValidationError):
+        AgentAction.model_validate({
+            "tool": "validate_invoice_gst",
+            "arguments": {"invoice_id": "unexpected"},
+        })
+    with pytest.raises(ValidationError):
+        AgentAction.model_validate({
+            "tool": "extract_invoice_document",
+            "arguments": {"document_id": "not-a-uuid"},
+        })
+    with pytest.raises(ValidationError):
+        AgentRunRequest.model_validate({
+            "invoice_id": "d7c67c6d-93b1-476b-8db6-9ef16ebc3ea1",
+            "max_steps": 9,
+        })
+    with pytest.raises(ValidationError):
+        AgentFinding.model_validate({
+            "finding_type": "other",
+            "severity": "medium",
+            "summary": "Overlong facts must be rejected.",
+            "facts": ["x" * 501],
+        })
+    with pytest.raises(ValidationError):
+        AgentToolResult.model_validate({
+            "tool": "validate_invoice_gst",
+            "status": "failed",
+            "summary": "Missing error code.",
+        })
+
+
+def test_agent_gst_tool_is_read_only_and_reference_writes_require_explicit_permission(api):
+    from app.agent_tools import AGENT_TOOL_REGISTRY, invoke_agent_tool
+    from app.models import ReferenceReconciliation
+
+    client, test_session = api
+    headers = register_user(client)
+    created = create_invoice(client, headers, "AGENT-TOOLS-001")
+    db = test_session()
+    try:
+        user = db.query(User).filter(User.email == "seller@example.com").one()
+        invoice = db.query(Invoice).filter(Invoice.id == created["id"]).one()
+        item = invoice.items[0]
+        original = {
+            "status": invoice.status,
+            "version": invoice.version,
+            "grand_total": invoice.grand_total,
+            "item_quantity": item.quantity,
+            "item_taxable": item.taxable_value,
+        }
+
+        assert set(AGENT_TOOL_REGISTRY) == {
+            "extract_invoice_document",
+            "validate_invoice_gst",
+            "reconcile_invoice_reference",
+            "analyze_discrepancies",
+        }
+        gst_result = invoke_agent_tool(
+            {"tool": "validate_invoice_gst", "arguments": {}},
+            invoice_id=invoice.id,
+            user=user,
+            db=db,
+        )
+        assert gst_result.status == "succeeded"
+        assert gst_result.data["financial_invoice_data_changed"] is False
+        assert gst_result.evidence[0].kind == "invoice"
+
+        reference_action = {
+            "tool": "reconcile_invoice_reference",
+            "arguments": {"payload": {"grand_total": "236.00"}},
+        }
+        gated_result = invoke_agent_tool(
+            reference_action,
+            invoice_id=invoice.id,
+            user=user,
+            db=db,
+        )
+        assert gated_result.status == "needs_human"
+        assert gated_result.data["confirmation_required"] is True
+        assert db.query(ReferenceReconciliation).filter(
+            ReferenceReconciliation.invoice_id == invoice.id
+        ).count() == 0
+        assert invoice.status == original["status"]
+        assert invoice.grand_total == original["grand_total"]
+        assert invoice.items[0].quantity == original["item_quantity"]
+
+        compared = invoke_agent_tool(
+            reference_action,
+            invoice_id=invoice.id,
+            user=user,
+            db=db,
+            allow_reference_reconciliation_writes=True,
+        )
+        assert compared.status == "succeeded"
+        assert compared.data["mismatches_found"] == 0
+        assert "reference_reconciliation_saved" in compared.side_effects
+        assert db.query(ReferenceReconciliation).filter(
+            ReferenceReconciliation.invoice_id == invoice.id
+        ).count() == 1
+        assert invoice.status == original["status"]
+        assert invoice.version == original["version"]
+        assert invoice.grand_total == original["grand_total"]
+        assert invoice.items[0].quantity == original["item_quantity"]
+        assert invoice.items[0].taxable_value == original["item_taxable"]
+    finally:
+        db.close()
+
+
+def test_agent_extraction_tool_reuses_existing_route_and_enforces_invoice_ownership(api):
+    import pymupdf as fitz
+    from fastapi import HTTPException
+
+    from app.agent_tools import invoke_agent_tool
+    from app.models import DocumentExtraction, InvoiceDocument
+
+    client, test_session = api
+    headers = register_user(client)
+    created = create_invoice(client, headers, "AGENT-TOOLS-002")
+
+    pdf = fitz.open()
+    page = pdf.new_page()
+    page.insert_text(
+        (72, 72),
+        "Invoice number: REF-002\nDate: 25/11/2026\nGSTIN: 33AAAAA0000A1Z5\n"
+        "Taxable value: 200.00\nTotal GST: 36.00\nGrand total: 236.00",
+    )
+    pdf_bytes = pdf.tobytes()
+    pdf.close()
+    upload = client.post(
+        f"/api/v1/invoices/{created['id']}/documents",
+        headers=headers,
+        data={"category": "purchase_order"},
+        files={"file": ("reference.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert upload.status_code == 201, upload.text
+    document_id = upload.json()["id"]
+
+    db = test_session()
+    try:
+        user = db.query(User).filter(User.email == "seller@example.com").one()
+        invoice = db.query(Invoice).filter(Invoice.id == created["id"]).one()
+        original = (
+            invoice.status,
+            invoice.version,
+            invoice.grand_total,
+            invoice.items[0].quantity,
+            invoice.items[0].taxable_value,
+        )
+        result = invoke_agent_tool(
+            {
+                "tool": "extract_invoice_document",
+                "arguments": {"document_id": document_id},
+            },
+            invoice_id=invoice.id,
+            user=user,
+            db=db,
+        )
+        assert result.status in {"succeeded", "partial"}
+        assert "document_extraction_saved" in result.side_effects
+        assert "audit_event_saved" in result.side_effects
+        assert {reference.kind for reference in result.evidence} >= {
+            "invoice", "document", "extraction",
+        }
+        assert result.data["candidate_count"] > 0
+        assert db.query(DocumentExtraction).filter(
+            DocumentExtraction.document_id == document_id
+        ).count() == 1
+        assert db.query(InvoiceDocument).filter(
+            InvoiceDocument.id == document_id,
+            InvoiceDocument.invoice_id == invoice.id,
+        ).count() == 1
+        assert (
+            invoice.status,
+            invoice.version,
+            invoice.grand_total,
+            invoice.items[0].quantity,
+            invoice.items[0].taxable_value,
+        ) == original
+
+        other_headers = register_user(client, "agent-other@example.com")
+        other_user = db.query(User).filter(User.email == "agent-other@example.com").one()
+        with pytest.raises(HTTPException) as error:
+            invoke_agent_tool(
+                {
+                    "tool": "extract_invoice_document",
+                    "arguments": {"document_id": document_id},
+                },
+                invoice_id=invoice.id,
+                user=other_user,
+                db=db,
+            )
+        assert error.value.status_code == 404
+        assert other_headers["Authorization"].startswith("Bearer ")
+    finally:
+        db.close()
+
+
+def test_agent_discrepancy_analysis_uses_existing_deterministic_evidence(api):
+    from app.agent_tools import invoke_agent_tool
+    from app.models import Discrepancy
+
+    client, test_session = api
+    headers = register_user(client)
+    created = create_invoice(client, headers, "AGENT-TOOLS-003")
+    reported = client.post(
+        f"/api/v1/invoices/{created['id']}/discrepancies",
+        headers=headers,
+        json={
+            "discrepancy_type": "amount_mismatch",
+            "field_name": "grand_total",
+            "expected_value": "236.00",
+            "actual_value": "235.00",
+            "description": "Reported reference total differs.",
+        },
+    )
+    assert reported.status_code == 201, reported.text
+
+    db = test_session()
+    try:
+        user = db.query(User).filter(User.email == "seller@example.com").one()
+        invoice = db.query(Invoice).filter(Invoice.id == created["id"]).one()
+        original_total = invoice.grand_total
+        result = invoke_agent_tool(
+            {
+                "tool": "analyze_discrepancies",
+                "arguments": {"discrepancy_ids": [reported.json()["id"]]},
+            },
+            invoice_id=invoice.id,
+            user=user,
+            db=db,
+        )
+        assert result.status == "succeeded"
+        assert result.data["findings"][0]["explanation"]["type"] == "deterministic"
+        assert result.data["findings"][0]["explanation"]["invoice_changed"] is False
+        assert any(
+            reference.kind == "discrepancy"
+            and str(reference.reference_id) == reported.json()["id"]
+            for reference in result.evidence
+        )
+        assert invoice.grand_total == original_total
+        assert db.query(Discrepancy).filter(
+            Discrepancy.id == reported.json()["id"]
+        ).count() == 1
+    finally:
+        db.close()

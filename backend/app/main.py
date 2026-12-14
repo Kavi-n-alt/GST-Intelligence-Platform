@@ -33,6 +33,12 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, Tabl
 
 from app import models  # noqa: F401 - registers SQLAlchemy models with Base
 from app.ai_extraction import extract_local_model_candidates
+from app.agent_orchestrator import (
+    AgentOrchestrationRequest,
+    AgentRunResponse,
+    get_owned_agent_run,
+    run_agent_review,
+)
 from app.database import Base, engine, get_db
 from app.models import (
     AuditEvent,
@@ -4026,3 +4032,34 @@ def resolve_discrepancy(
     )
     db.commit()
     return {"id": issue.id, "status": issue.status, "invoice_status": issue.invoice.status}
+
+
+@app.post(
+    "/api/v1/invoices/{invoice_id}/agent-runs",
+    response_model=AgentRunResponse,
+    status_code=201,
+)
+def start_invoice_agent_run(
+    invoice_id: str,
+    payload: AgentOrchestrationRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return run_agent_review(
+        invoice_id=invoice_id,
+        request=payload,
+        user=user,
+        db=db,
+    )
+
+
+@app.get(
+    "/api/v1/agent-runs/{run_id}",
+    response_model=AgentRunResponse,
+)
+def get_invoice_agent_run(
+    run_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return get_owned_agent_run(run_id=run_id, user=user, db=db)

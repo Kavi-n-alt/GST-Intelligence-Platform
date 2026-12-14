@@ -299,6 +299,19 @@ export function listAuditEvents(invoiceId, limit = 50) {
   return request(`/api/v1/audit-events?${params.toString()}`);
 }
 
+export function startAgentRun(invoiceId, payload) {
+  return request(`/api/v1/invoices/${encodeURIComponent(invoiceId)}/agent-runs`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function getAgentRun(runId) {
+  return request(`/api/v1/agent-runs/${encodeURIComponent(runId)}`, {
+    method: "GET",
+  });
+}
+
 export function resolveDiscrepancy(discrepancyId, payload) {
   return request(`/api/v1/discrepancies/${discrepancyId}/resolve`, {
     method: "POST",
